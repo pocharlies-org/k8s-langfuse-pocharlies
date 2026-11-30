@@ -7,15 +7,16 @@
 # Reglas: Expiration 1 día (la de INFRA-970; Langfuse solo relee eventos para reintentar
 # ingestas fallidas) + abort de multiparte truncadas a 7 días (la de todos los buckets).
 # El ciclo de vida solo existe en el endpoint `.io` de OVH. `import` sustituye la
-# configuración entera: idempotente, la reaplica cada sync de ArgoCD (hook Sync).
+# configuración entera: idempotente. Recurso normal, no hook: un hook no entra en el
+# diff y con la app ya Synced la auto-sync nunca lo lanzaba. Force+Replace lo recrea
+# cuando cambia su spec (los Job son inmutables), como skirmshop-drive-s3-bootstrap.
 apiVersion: batch/v1
 kind: Job
 metadata:
   name: langfuse-events-lifecycle
   namespace: langfuse
   annotations:
-    argocd.argoproj.io/hook: Sync
-    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+    argocd.argoproj.io/sync-options: Force=true,Replace=true
 spec:
   backoffLimit: 3
   activeDeadlineSeconds: 600
