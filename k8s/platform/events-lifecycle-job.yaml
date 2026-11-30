@@ -25,11 +25,13 @@ spec:
       restartPolicy: Never
       nodeSelector:
         kubernetes.io/arch: amd64
+      imagePullSecrets:
+        - name: harbor-pull
       containers:
         - name: mc
-          # La imagen del servidor MinIO trae /usr/bin/mc; espejo público en GHCR, el
-          # mismo que usan los bootstrap de k8s-infra (storage/minio/*-bootstrap.yaml).
-          image: ghcr.io/pocharlies-org/minio:RELEASE.2025-04-22T22-12-26Z
+          # La de skirmshop-drive-s3-bootstrap: trae sh (la del servidor MinIO en GHCR
+          # no, y el Job moría en StartError).
+          image: harbor.e-dani.com/homelab/mc:RELEASE.2025-08-13T08-35-41Z
           command: ["sh", "-c"]
           args:
             - |
