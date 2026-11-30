@@ -1,0 +1,54 @@
+# INFRA-1659: caducidad de 1 día en el bucket OVH de eventos de Langfuse.
+# Langfuse v3 sube a `langfuse-events-pocharlies` cada evento que ingiere y nunca lo
+# borra: el CronJob langfuse-retention borra trazas por API, y eso no toca los eventos
+# crudos (la doc de Langfuse lo deja a una regla de ciclo de vida). INFRA-1175 (#24)
+# retiró la MinIO de eventos y con ella la regla de 1 día de INFRA-970: el bucket llegó
+# a ~562 GiB con mensajes de clientes dentro, contra el «no más de 48 h» de Dani (07-11).
+# Reglas: Expiration 1 día (la de INFRA-970; Langfuse solo relee eventos para reintentar
+# ingestas fallidas) + abort de multiparte truncadas a 7 días (la de todos los buckets).
+# El ciclo de vida solo existe en el endpoint `.io` de OVH. `import` sustituye la
+# configuración entera: idempotente, la reaplica cada sync de ArgoCD (hook Sync).
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: langfuse-events-lifecycle
+  namespace: langfuse
+  annotations:
+    argocd.argoproj.io/hook: Sync
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+spec:
+  backoffLimit: 3
+  activeDeadlineSeconds: 600
+  template:
+    spec:
+      restartPolicy: Never
+      nodeSelector:
+        kubernetes.io/arch: amd64
+      containers:
+        - name: mc
+          # La imagen del servidor MinIO trae /usr/bin/mc; espejo público en GHCR, el
+          # mismo que usan los bootstrap de k8s-infra (storage/minio/*-bootstrap.yaml).
+          image: ghcr.io/pocharlies-org/minio:RELEASE.2025-04-22T22-12-26Z
+          command: ["sh", "-c"]
+          args:
+            - |
+              set -eu
+              mc alias set ovh https://s3.sbg.io.cloud.ovh.net "$AK" "$SK" >/dev/null
+              cat > /tmp/ilm.json <<'EOF'
+              {"Rules":[
+                {"ID":"abort-multipart","Status":"Enabled","Filter":{"Prefix":""},"AbortIncompleteMultipartUpload":{"DaysAfterInitiation":7}},
+                {"ID":"langfuse-events-1d","Status":"Enabled","Filter":{"Prefix":""},"Expiration":{"Days":1}}
+              ]}
+              EOF
+              mc ilm rule import ovh/langfuse-events-pocharlies < /tmp/ilm.json
+              mc ilm rule export ovh/langfuse-events-pocharlies
+          env:
+            - name: MC_CONFIG_DIR
+              value: /tmp/.mc
+            - name: AK
+              valueFrom: { secretKeyRef: { name: langfuse-ovh-creds, key: access-key } }
+            - name: SK
+              valueFrom: { secretKeyRef: { name: langfuse-ovh-creds, key: secret-key } }
+          resources:
+            requests: { cpu: 10m, memory: 32Mi }
+            limits: { memory: 128Mi }
