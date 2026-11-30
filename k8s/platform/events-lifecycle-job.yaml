@@ -6,7 +6,7 @@
 # a ~562 GiB con mensajes de clientes dentro, contra el «no más de 48 h» de Dani (07-11).
 # Reglas: Expiration 1 día (la de INFRA-970; Langfuse solo relee eventos para reintentar
 # ingestas fallidas) + abort de multiparte truncadas a 7 días (la de todos los buckets).
-# El ciclo de vida solo existe en el endpoint `.io` de OVH. `import` sustituye la
+# El ciclo de vida solo existe en el endpoint `.io` de OVH. El put sustituye la
 # configuración entera: idempotente. Recurso normal, no hook: un hook no entra en el
 # diff y con la app ya Synced la auto-sync nunca lo lanzaba. Force+Replace lo recrea
 # cuando cambia su spec (los Job son inmutables), como skirmshop-drive-s3-bootstrap.
@@ -25,33 +25,30 @@ spec:
       restartPolicy: Never
       nodeSelector:
         kubernetes.io/arch: amd64
-      imagePullSecrets:
-        - name: harbor-pull
       containers:
-        - name: mc
-          # La de skirmshop-drive-s3-bootstrap: trae sh (la del servidor MinIO en GHCR
-          # no, y el Job moría en StartError).
-          image: harbor.e-dani.com/homelab/mc:RELEASE.2025-08-13T08-35-41Z
+        - name: aws
+          # aws-cli trae sh y los CA raíz (la mc de Harbor no: x509 unknown authority
+          # contra OVH; la del servidor MinIO en GHCR ni siquiera trae sh). Misma imagen
+          # que chat/chat-uploads-migrate-s3.
+          image: public.ecr.aws/aws-cli/aws-cli:2.9.9@sha256:2e0c45356c4609a32e1f9277519eca05c3818e770ae5137411f730939bf28ce2
           command: ["sh", "-c"]
           args:
             - |
               set -eu
-              mc alias set ovh https://s3.sbg.io.cloud.ovh.net "$AK" "$SK" >/dev/null
               cat > /tmp/ilm.json <<'EOF'
               {"Rules":[
                 {"ID":"abort-multipart","Status":"Enabled","Filter":{"Prefix":""},"AbortIncompleteMultipartUpload":{"DaysAfterInitiation":7}},
                 {"ID":"langfuse-events-1d","Status":"Enabled","Filter":{"Prefix":""},"Expiration":{"Days":1}}
               ]}
               EOF
-              mc ilm rule import ovh/langfuse-events-pocharlies < /tmp/ilm.json
-              mc ilm rule export ovh/langfuse-events-pocharlies
+              S3="aws s3api --endpoint-url https://s3.sbg.io.cloud.ovh.net --region sbg"
+              $S3 put-bucket-lifecycle-configuration --bucket langfuse-events-pocharlies --lifecycle-configuration file:///tmp/ilm.json
+              $S3 get-bucket-lifecycle-configuration --bucket langfuse-events-pocharlies
           env:
-            - name: MC_CONFIG_DIR
-              value: /tmp/.mc
-            - name: AK
+            - name: AWS_ACCESS_KEY_ID
               valueFrom: { secretKeyRef: { name: langfuse-ovh-creds, key: access-key } }
-            - name: SK
+            - name: AWS_SECRET_ACCESS_KEY
               valueFrom: { secretKeyRef: { name: langfuse-ovh-creds, key: secret-key } }
           resources:
-            requests: { cpu: 10m, memory: 32Mi }
-            limits: { memory: 128Mi }
+            requests: { cpu: 10m, memory: 64Mi }
+            limits: { memory: 256Mi }
