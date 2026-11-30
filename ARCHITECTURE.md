@@ -17,7 +17,7 @@ LAN por `ingressroute-lan.yaml` (sin SSO).
 
 - **Depende de** — Postgres compartido (`postgres-shared-rw.databases`, bd/rol `langfuse`), Object Storage
   de OVH (`https://s3.sbg.io.cloud.ovh.net`, region `sbg`, path-style; buckets `langfuse-pocharlies` para
-  media/exports y `langfuse-events-pocharlies` para el write-ahead de eventos — INFRA-1175, 07-11: antes, la
+  media/exports y `langfuse-events-pocharlies` para el write-ahead de eventos, que caduca a 1 día por el Job `events-lifecycle-job.yaml` (INFRA-1659) — INFRA-1175, 07-11: antes, la
   MinIO de sauvage y una MinIO propia en ks5-cp-1), ClickHouse y Valkey **dedicados** del chart, 1Password
   (`ClusterSecretStore onepassword-connect`, items `langfuse` y `ovh-object-storage-s3`), `sso-chain` de Traefik.
 - **Dependen de él** — `k8s-litellm-pocharlies` (callback de trazas; mismas `LANGFUSE_PUBLIC/SECRET_KEY` en el item

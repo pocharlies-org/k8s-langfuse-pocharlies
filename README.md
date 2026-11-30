@@ -30,7 +30,7 @@ namespace allowlist, so `langfuse.e-dani.com` is exposed via a central IngressRo
 | Componente  | Decisión                     | Destino |
 |-------------|------------------------------|---------|
 | PostgreSQL  | **REUSE** shared CNPG        | `postgres-shared-rw.databases.svc:5432` DB `langfuse`, role `langfuse` |
-| S3 / blob   | **OVH Object Storage** (INFRA-1175, 07-11) | `https://s3.sbg.io.cloud.ovh.net` region `sbg`, path-style: media/exports → bucket `langfuse-pocharlies`, events → bucket `langfuse-events-pocharlies`. Antes: MinIO de sauvage + una MinIO propia en el NVMe de ks5-cp-1 (INFRA-931), las dos retiradas |
+| S3 / blob   | **OVH Object Storage** (INFRA-1175, 07-11) | `https://s3.sbg.io.cloud.ovh.net` region `sbg`, path-style: media/exports → bucket `langfuse-pocharlies`, events → bucket `langfuse-events-pocharlies` (caducidad 1 día, Job `events-lifecycle-job.yaml`, INFRA-1659). Antes: MinIO de sauvage + una MinIO propia en el NVMe de ks5-cp-1 (INFRA-931), las dos retiradas |
 | Redis/Valkey| **DEDICATED** (chart)        | `langfuse-redis-primary:6379` (BullMQ queue, `noeviction`) |
 | ClickHouse  | **DEDICATED** (chart, 1 node)| `langfuse-clickhouse:8123/9000` (required by v3; none existed in-cluster) |
 
