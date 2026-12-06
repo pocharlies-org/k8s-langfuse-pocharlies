@@ -197,10 +197,17 @@ data:
     -- merge con borrado TTL de las partes vencidas. Solo en las 4 tablas con
     -- datos de usuario; las system.* se limpian solas (verificado: part_log
     -- retiene ~14h con su TTL de 2d).
-    OPTIMIZE TABLE default.observations FINAL;
-    OPTIMIZE TABLE default.traces FINAL;
-    OPTIMIZE TABLE default.scores FINAL;
-    OPTIMIZE TABLE default.blob_storage_file_log FINAL;
+    -- SC-7105 (06-12): con max_threads por defecto el merge de observations
+    -- (8,4 GiB) pedía más del total de 7,20 GiB del servidor y ClickHouse lo
+    -- rechaza antes de empezar: Code: 241 (total) memory limit exceeded, 3
+    -- intentos y job Failed. Con max_threads=1 el mismo OPTIMIZE completo
+    -- terminó (medido 06-12: 9,2 min, sin exceder el límite). El cliente
+    -- imprime "Timeout exceeded ... 300 seconds" a los 5 min pero sigue
+    -- esperando y sale 0 (medido): no hace falta tocar receive_timeout.
+    OPTIMIZE TABLE default.observations FINAL SETTINGS max_threads = 1;
+    OPTIMIZE TABLE default.traces FINAL SETTINGS max_threads = 1;
+    OPTIMIZE TABLE default.scores FINAL SETTINGS max_threads = 1;
+    OPTIMIZE TABLE default.blob_storage_file_log FINAL SETTINGS max_threads = 1;
 ---
 apiVersion: batch/v1
 kind: CronJob
