@@ -16,11 +16,12 @@ test('canonical daily DDL: both tables ReplacingMergeTree partitioned by day (SC
   assert.doesNotMatch(m, /PARTITION BY toYYYYMM\(/, 'canonical DDL must not keep the monthly partition');
 });
 
-test('swap CronJob is suspended, dry by default, and idempotent (SC-7680)', async () => {
+test('swap CronJob is suspended, its real run is declared, and it is idempotent (SC-7680)', async () => {
   const m = await manifest(partitionUrl);
   assert.match(m, /name: langfuse-partition-by-day/);
   assert.match(m, /suspend: true/);
-  assert.match(m, /- name: DRY_RUN\n\s*value: "true"/);
+  // run real declarado (mesa cto 10-12): DRY_RUN=false con el CronJob suspendido
+  assert.match(m, /- name: DRY_RUN\n\s*value: "false"/);
   // same image/secret pattern as the retention cronjob
   assert.match(m, /image: docker\.io\/bitnamilegacy\/clickhouse:25\.2\.1-debian-12-r0/);
   assert.match(m, /name: langfuse-secrets\n\s*key: clickhouse-password/);
