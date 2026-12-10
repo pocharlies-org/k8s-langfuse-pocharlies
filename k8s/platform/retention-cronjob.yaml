@@ -146,10 +146,24 @@ spec:
               configMap:
                 name: langfuse-retention-script
 ---
-# Langfuse migrations own these tables and may replace their DDL. Re-apply the
-# 6-hour TTL hourly so a chart/app upgrade cannot silently restore unlimited
-# history. The API retention job above remains responsible for cascade deletion
-# of associated object-store blobs.
+# Retencion y particionado de las tablas de ClickHouse — la verdad completa (SC-7680):
+# 1. El TTL de 6 h de estas tablas es NUESTRO y se re-declara cada noche con este SQL
+#    (con materialize_ttl_after_modify=0, declarar un TTL ya puesto es solo metadato).
+# 2. El PARTITION BY por dia de observations y traces es NUESTRO: el DDL canonico vive
+#    en k8s/platform/partition-by-day-cronjob.yaml (ConfigMap langfuse-partition-day-sql)
+#    y lo aplica el Job/CronJob suspendido langfuse-partition-by-day. No hay DDL
+#    aplicado a mano contra lo vivo.
+# 3. Una subida de Langfuse no lo pisa: sus migraciones de ClickHouse son golang-migrate
+#    forward-only con control de versiones en schema_migrations (los CREATE de 0001/0002
+#    no se re-ejecutan y los ALTER de versiones nuevas resuelven por nombre sobre la
+#    tabla que tenga ese nombre, la nuestra ya diaria).
+# 4. Si una subida futura revirtiera el particionado (DROP+CREATE), la guardia de este
+#    CronJob falla (exit 1, ver args). Re-aplicar = relanzar el Job, no editar este SQL.
+# 5. Prohibido reescribir retention.sql para esquivar el nuevo particionado (criterio 3
+#    de SC-7680): el ALTER resuelve por nombre y cae sobre la tabla nueva; el bucle de
+#    OPTIMIZE por particion de abajo es lo que funda un dia.
+# El job de API de arriba sigue siendo el responsable del borrado en cascada de los
+# blobs del object-store asociados.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -244,6 +258,10 @@ spec:
               # max_threads=1). Se recorre cada particion activa de system.parts
               # y se OPTIMIZEa individualmente: cada particion diaria acota la
               # memoria del merge por debajo del limite del servidor.
+              # SC-7680 (10-12): guardia de particionado antes del SQL: si
+              # observations/traces dejan de estar particionadas por dia (una
+              # migracion de Langfuse con DROP+CREATE lo revertiria), el job falla
+              # aqui y este succeeded=1 pasa a ser la alarma de regresion.
               args:
                 - >-
                   ch() { clickhouse-client --host langfuse-clickhouse --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD" "$@"; };
@@ -251,6 +269,8 @@ spec:
                   if ch --query 'SELECT 1' >/dev/null 2>&1; then break; fi;
                   echo "esperando langfuse-clickhouse: intento $i/60"; sleep 10;
                   done;
+                  pk=$(ch --query "SELECT groupArray(partition_key) FROM system.tables WHERE database='default' AND name IN ('observations','traces')");
+                  case "$pk" in *toYYYYMMDD*toYYYYMMDD*) : ;; *) echo "GUARDIA SC-7680: observations/traces han perdido el particionado por dia ($pk). Una migracion de Langfuse pudo revertir el DDL: revisar el diff y relanzar el Job langfuse-partition-by-day (k8s/platform/partition-by-day-cronjob.yaml)."; exit 1 ;; esac;
                   ch --multiquery < /scripts/retention.sql;
                   for tbl in observations traces scores blob_storage_file_log; do
                   for p in $(ch --query "SELECT DISTINCT partition FROM system.parts WHERE database='default' AND table='$tbl' AND active"); do
