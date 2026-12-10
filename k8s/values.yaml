@@ -206,13 +206,36 @@ clickhouse:
   # Se subio memoria. Desde INFRA-628 el request de CPU baja de 1000m a 600m
   # (= 1,5x el p95 de 404m a 7d; uso medio ~276m, max 7d 666m; limite 1500m sin
   # cambios) para dejar sitio al instance-manager de Longhorn v1.13 en ks5-cp-3.
+  # SC-7678 (10-12): memoria 2Gi/8Gi -> 8Gi/16Gi. Otra causa, otra cifra que la
+  # de arriba. El CronJob langfuse-clickhouse-retention revienta con Code 241
+  # "(total) memory limit exceeded: would use 7.20 GiB ... maximum: 7.20 GiB" en
+  # el OPTIMIZE de observations. El techo de 7,20 GiB no lo fija ningun fichero:
+  # es max_server_memory_usage, que ClickHouse calcula solo como 0,9 x el limite
+  # del pod (leido en system.server_settings: 7730941132 B, ratio 0,9).
+  # No es el numero de hilos: observations y traces estan particionadas POR MES
+  # (partition_key toYYYYMM) y hay UNA sola particion activa con todo el dato
+  # vivo (observations 9,20 GiB / 11 partes, traces 4,00 GiB), asi que el
+  # OPTIMIZE por particion (PR #35) funda el bloque entero igual que el de tabla
+  # completa: ReplacingSorted dimensiona por el ANCHO del merge, no por hilos.
+  # Medido 10-12 con el manifest de la PR #35 ya desplegado (ArgoCD sincronizo
+  # d353b22b a las 04:30:35Z): job sc7678-repro en BackoffLimitExceeded, 3
+  # intentos, los tres Code 241. Por eso se sube el techo, no se parchea un
+  # cuarto max_threads. Con 16Gi el techo pasa a 14,4 GiB, con margen sobre los
+  # ~7,2 GiB que pide el merge.
+  # El request sube a 8Gi porque el de 2Gi enganaba al scheduler: el pod ya usa
+  # 4,3-4,5 GiB de RSS y el merge pide 7,2. Medido en el nodo atlantic (125,68
+  # GiB): requests asignados 82,92 GiB -> 42,76 libres; con 8Gi quedan 36,76. Uso
+  # real 46,8 GiB (37%). No se sube porque sobre disco (quedan 62 Gi y no es el
+  # problema), sino porque el merge medido pasa del techo y el nodo tiene el
+  # hueco medido. Reparacion de fondo (ticket aparte): particionar observations
+  # por dia, que es DDL de las migraciones de Langfuse.
   resources:
     requests:
       cpu: "600m"
-      memory: 2Gi
+      memory: 8Gi
     limits:
       cpu: 1500m
-      memory: 8Gi
+      memory: 16Gi
       ephemeral-storage: 2Gi
   auth:
     username: default
