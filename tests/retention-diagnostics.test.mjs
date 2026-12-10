@@ -49,3 +49,20 @@ test('fetch failure reports safe context and nested cause fields', async () => {
   assert.match(diagnostic, /"cause":\{"code":"ECONNREFUSED","errno":"-111","syscall":"connect","address":"10\.0\.0\.8","port":"3000"\}/);
   assert.doesNotMatch(diagnostic, /Authorization|credential-that-must-not-leak|123e4567|https?:\/\//);
 });
+
+test('clickhouse retention SQL re-declares TTL without full-table OPTIMIZE (SC-7105)', async () => {
+  const manifest = await readFile(manifestUrl, 'utf8');
+  const block = manifest.match(/  retention\.sql: \|\n((?:    .*\n|\n)+?)(?=---\n)/);
+  assert.ok(block, 'retention.sql ConfigMap block is present');
+  const sql = block[1];
+  assert.doesNotMatch(sql, /OPTIMIZE\s+TABLE/, 'full-table OPTIMIZE must not be in retention.sql (Code 241: 7.21 GiB > 7.20 GiB server limit)');
+  assert.match(sql, /ALTER TABLE default\.observations MODIFY TTL/);
+  assert.match(sql, /ALTER TABLE default\.traces MODIFY TTL/);
+  assert.match(sql, /ALTER TABLE system\.metric_log MODIFY TTL/);
+});
+
+test('clickhouse retention CronJob OPTIMIZEs per-partition (SC-7105)', async () => {
+  const manifest = await readFile(manifestUrl, 'utf8');
+  assert.match(manifest, /OPTIMIZE TABLE default\.\$tbl PARTITION '\$p' FINAL/);
+  assert.match(manifest, /system\.parts/);
+});
