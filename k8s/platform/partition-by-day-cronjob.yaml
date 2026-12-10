@@ -17,8 +17,11 @@
 # 25.2.1, cambiando solo la clausula PARTITION BY) y un CronJob SUSPENDIDO
 # idempotente: nunca corre solo; el operador lo lanza en su ventana con
 #   kubectl -n langfuse create job sc7680-part-day-dry --from=cronjob/langfuse-partition-by-day
-# (dry: preflight y plan). El run real es el mismo con el override DRY_RUN=false
-# documentado en el PR de SC-7680. No hay DDL aplicado a mano contra lo vivo.
+# (dry: preflight y plan). El run real se declara tambien en este repo: DRY_RUN=false
+# abajo, decision de la mesa cto del 10-12 ("el run real tambien se declara"). El
+# CronJob sigue suspendido (no corre solo con el sync) y el script es idempotente
+# (no-op si las dos tablas ya estan diarias), asi que relanzar es seguro. No hay DDL
+# aplicado a mano contra lo vivo.
 #
 # Que no lo pisa: las migraciones de Langfuse son golang-migrate forward-only con
 # control de versiones en schema_migrations; los CREATE de 0001/0002 no se
@@ -285,9 +288,9 @@ spec:
   # Suspendido por diseno: el swap es un evento con ventana elegida por el
   # operador, no una tarea periodica. Nunca corre solo con el sync (recurso
   # normal, no hook: la leccion de events-lifecycle-job.yaml). Lanzamiento:
-  #   kubectl -n langfuse create job sc7680-part-day-dry --from=cronjob/langfuse-partition-by-day
-  # (patrón probado con sc7678-repro). El run real, con el override DRY_RUN=false
-  # del PR de SC-7680.
+  #   kubectl -n langfuse create job sc7680-part-day --from=cronjob/langfuse-partition-by-day
+  # (patrón probado con sc7678-repro). DRY_RUN=false: el run real esta declarado aqui
+  # (mesa cto, 10-12); la ventana la sigue eligiendo el operador porque sigue suspendido.
   suspend: true
   schedule: "30 4 * * *"
   timeZone: "Etc/UTC"
@@ -325,7 +328,7 @@ spec:
                       name: langfuse-secrets
                       key: clickhouse-password
                 - name: DRY_RUN
-                  value: "true"   # el run real se lanza con el override del PR
+                  value: "false" # run real declarado (mesa cto 10-12); suspendido + idempotente
               resources:
                 requests: { cpu: 100m, memory: 256Mi }
                 limits: { memory: 1Gi }
