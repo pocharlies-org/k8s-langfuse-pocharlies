@@ -16,8 +16,8 @@
 # _daily (copia del SHOW CREATE vivo de la version desplegada, 3.205.1 / CH
 # 25.2.1, cambiando solo la clausula PARTITION BY) y un CronJob SUSPENDIDO
 # idempotente: nunca corre solo; el operador lo lanza en su ventana con
-#   kubectl -n langfuse create job sc7680-part-day-dry --from=cronjob/langfuse-partition-by-day
-# (dry: preflight y plan). El run real se declara tambien en este repo: DRY_RUN=false
+#   kubectl -n langfuse create job sc7680-part-day --from=cronjob/langfuse-partition-by-day
+# El run real se declara tambien en este repo: DRY_RUN=false
 # abajo, decision de la mesa cto del 10-12 ("el run real tambien se declara"). El
 # CronJob sigue suspendido (no corre solo con el sync) y el script es idempotente
 # (no-op si las dos tablas ya estan diarias), asi que relanzar es seguro. No hay DDL
@@ -184,7 +184,7 @@ data:
     ch --query "SELECT concat('schema_migrations: version=', toString(version), ' dirty=', toString(dirty)) FROM default.schema_migrations" || echo "schema_migrations: no leida (informativa)"
 
     if [ "$DRY_RUN" = "true" ]; then
-      echo "DRY_RUN=true: preflight y plan, no se aplica DDL. Plan: CREATE observations_daily/traces_daily (canonico, PARTITION BY toYYYYMMDD) -> backfill por dias -> espera de mutaciones -> RENAME a dos por tabla -> catch-up desde *_pre_daily -> postflight (partition_key diario, uniqExact(id) nueva >= vieja, OPTIMIZE de un dia por debajo de 1/3 del techo)."
+      echo "DRY_RUN=true: preflight y plan, no se aplica DDL. Plan: CREATE observations_daily/traces_daily (canonico, PARTITION BY toYYYYMMDD) -> backfill por dias -> espera de mutaciones -> RENAME a dos por tabla -> catch-up desde *_pre_daily -> postflight (partition_key diario, contencion de ids de la vieja dentro de la retencion de 6 h, OPTIMIZE de un dia por debajo de 1/3 del techo)."
       exit 0
     fi
 
@@ -250,13 +250,18 @@ data:
       pk=$(ch --query "SELECT partition_key FROM system.tables WHERE database='default' AND name='$t'")
       case "$pk" in *toYYYYMMDD*) ;; *) echo "POSTFLIGHT: $t partition_key=$pk (no diario)"; exit 1;; esac
     done
+    # Comparacion SOLO dentro de la ventana de retencion (6 h). La *_pre_daily
+    # congelada conserva filas vencidas por TTL que aun no se han borrado (el
+    # borrado TTL ocurre en los merges y la tabla nueva ya los fundo al insertar);
+    # comparar las tablas enteras da falso positivo (medido 10-12 en el run real:
+    # traces nueva 27812 vs vieja 28055, con 0 ids ausentes dentro de la retencion).
     for t in observations traces; do
-      new=$(ch --query "SELECT uniqExact(id) FROM default.$t")
-      old=$(ch --query "SELECT uniqExact(id) FROM default.${t}_pre_daily")
-      if [ "$new" -lt "$old" ]; then
-        echo "POSTFLIGHT: $t nueva con menos ids unicos ($new) que la vieja ($old)"; exit 1
+      case "$t" in observations) col=start_time;; traces) col=timestamp;; esac
+      missing=$(ch --query "SELECT count() FROM (SELECT DISTINCT id FROM default.${t}_pre_daily WHERE $col > now() - INTERVAL 6 HOUR) o ANTI JOIN (SELECT DISTINCT id FROM default.$t) n ON o.id = n.id")
+      if [ "$missing" != "0" ]; then
+        echo "POSTFLIGHT: $missing ids de ${t}_pre_daily dentro de la retencion de 6 h no estan en default.$t"; exit 1
       fi
-      echo "postflight ids $t: nueva=$new vieja=$old"
+      echo "postflight ids $t: 0 ausentes de la vieja dentro de la retencion"
     done
 
     # Criterio 4: un OPTIMIZE de un dia termina y su memory_usage queda por

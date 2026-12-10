@@ -34,6 +34,10 @@ test('swap CronJob is suspended, its real run is declared, and it is idempotent 
   assert.match(m, /RENAME TABLE default\.\$1 TO default\.\$\{1\}_pre_daily, default\.\$\{1\}_daily TO default\.\$1/);
   assert.match(m, /INSERT INTO default\.\$t SELECT \* FROM default\.\$\{t\}_pre_daily/);
   assert.match(m, /mem \* 3.*-ge.*techo/);
+  // id containment is scoped to the 6h retention window (frozen *_pre_daily still
+  // holds TTL-expired unmerged rows; comparing whole tables false-positived 10-12)
+  assert.match(m, /ANTI JOIN \(SELECT DISTINCT id FROM default\.\$t\) n ON o\.id = n\.id/);
+  assert.match(m, /now\(\) - INTERVAL 6 HOUR/);
 });
 
 test('nightly retention cronjob guards the daily partitioning (SC-7680)', async () => {
