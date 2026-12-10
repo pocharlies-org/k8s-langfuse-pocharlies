@@ -1,0 +1,339 @@
+---
+# SC-7680 (10-12): particionar `observations` y `traces` por DIA.
+#
+# Por que: las dos tablas nacen de las migraciones de Langfuse con
+# PARTITION BY toYYYYMM (mes). Con retencion de 6 h todo el dato vivo cabe en la
+# particion del mes, asi que cada `OPTIMIZE ... PARTITION '202612' FINAL` del cron
+# nocturno se trae el merge entero y funda el techo del servidor (medido 10-12:
+# Code 241, 7,20-7,21 GiB; criterio 1 de SC-7680). Con particionado diario cada
+# merge funda un dia y deja de crecer con el dato: es el patron que documenta
+# ClickHouse para el borrado por TTL (la granularidad del borrado coincide con la
+# del particionado y puede tirar particiones enteras).
+#
+# Como (dictamen del arquitecto, nota nota-architect-particionado.md de SC-7680):
+# ClickHouse no permite ALTER ... MODIFY PARTITION BY; exige tabla nueva +
+# backfill + intercambio. Este fichero declara el DDL canonico de las dos tablas
+# _daily (copia del SHOW CREATE vivo de la version desplegada, 3.205.1 / CH
+# 25.2.1, cambiando solo la clausula PARTITION BY) y un CronJob SUSPENDIDO
+# idempotente: nunca corre solo; el operador lo lanza en su ventana con
+#   kubectl -n langfuse create job sc7680-part-day-dry --from=cronjob/langfuse-partition-by-day
+# (dry: preflight y plan). El run real es el mismo con el override DRY_RUN=false
+# documentado en el PR de SC-7680. No hay DDL aplicado a mano contra lo vivo.
+#
+# Que no lo pisa: las migraciones de Langfuse son golang-migrate forward-only con
+# control de versiones en schema_migrations; los CREATE de 0001/0002 no se
+# re-ejecutan y los ALTER de versiones nuevas resuelven por nombre sobre la tabla
+# que tenga ese nombre (la nuestra, ya diaria). Si una subida futura revirtiera el
+# particionado (DROP+CREATE), la guardia del cron langfuse-clickhouse-retention
+# (retention-cronjob.yaml) falla; re-aplicar = relanzar este Job, no editar SQL a
+# mano. La re-aplicacion es manual por diseno: un swap automatico corriendo a la
+# vez que las migraciones del arranque de una subida es la carrera que no queremos.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: langfuse-partition-day-sql
+  namespace: langfuse
+data:
+  # DDL canonico de la tabla nueva de observations: identico al SHOW CREATE vivo
+  # salvo el nombre y la clausula PARTITION BY. El preflight del script compara el
+  # vivo contra este (salvo esa clausula) y aborta si difiere: una columna nueva
+  # de una subida obliga a actualizar este fichero antes, no a aplicar DDL a mano.
+  observations_daily.sql: |
+    CREATE TABLE default.observations_daily
+    (
+        `id` String,
+        `trace_id` String,
+        `project_id` String,
+        `environment` LowCardinality(String) DEFAULT 'default',
+        `type` LowCardinality(String),
+        `parent_observation_id` Nullable(String),
+        `start_time` DateTime64(3),
+        `end_time` Nullable(DateTime64(3)),
+        `name` String,
+        `metadata` Map(LowCardinality(String), String),
+        `level` LowCardinality(String),
+        `status_message` Nullable(String),
+        `version` Nullable(String),
+        `input` Nullable(String) CODEC(ZSTD(3)),
+        `output` Nullable(String) CODEC(ZSTD(3)),
+        `provided_model_name` Nullable(String),
+        `internal_model_id` Nullable(String),
+        `model_parameters` Nullable(String),
+        `provided_usage_details` Map(LowCardinality(String), UInt64),
+        `usage_details` Map(LowCardinality(String), UInt64),
+        `provided_cost_details` Map(LowCardinality(String), Decimal(18, 12)),
+        `cost_details` Map(LowCardinality(String), Decimal(18, 12)),
+        `total_cost` Nullable(Decimal(18, 12)),
+        `completion_start_time` Nullable(DateTime64(3)),
+        `prompt_id` Nullable(String),
+        `prompt_name` Nullable(String),
+        `prompt_version` Nullable(UInt16),
+        `created_at` DateTime64(3) DEFAULT now(),
+        `updated_at` DateTime64(3) DEFAULT now(),
+        `event_ts` DateTime64(3),
+        `is_deleted` UInt8,
+        `usage_pricing_tier_id` Nullable(String),
+        `usage_pricing_tier_name` Nullable(String),
+        `tool_definitions` Map(String, String) DEFAULT map(),
+        `tool_calls` Array(String) DEFAULT [],
+        `tool_call_names` Array(String) DEFAULT [],
+        INDEX idx_id id TYPE bloom_filter() GRANULARITY 1,
+        INDEX idx_trace_id trace_id TYPE bloom_filter() GRANULARITY 1,
+        INDEX idx_res_metadata_key mapKeys(metadata) TYPE bloom_filter(0.01) GRANULARITY 1,
+        INDEX idx_res_metadata_value mapValues(metadata) TYPE bloom_filter(0.01) GRANULARITY 1
+    )
+    ENGINE = ReplacingMergeTree(event_ts, is_deleted)
+    PARTITION BY toYYYYMMDD(start_time)
+    PRIMARY KEY (project_id, type, toDate(start_time))
+    ORDER BY (project_id, type, toDate(start_time), id)
+    TTL toDateTime(start_time) + toIntervalHour(6)
+    SETTINGS index_granularity = 8192
+  # DDL canonico de la tabla nueva de traces: idem (columna de tiempo: timestamp).
+  traces_daily.sql: |
+    CREATE TABLE default.traces_daily
+    (
+        `id` String,
+        `timestamp` DateTime64(3),
+        `name` String,
+        `user_id` Nullable(String),
+        `metadata` Map(LowCardinality(String), String),
+        `release` Nullable(String),
+        `version` Nullable(String),
+        `project_id` String,
+        `environment` LowCardinality(String) DEFAULT 'default',
+        `public` Bool,
+        `bookmarked` Bool,
+        `tags` Array(String),
+        `input` Nullable(String) CODEC(ZSTD(3)),
+        `output` Nullable(String) CODEC(ZSTD(3)),
+        `session_id` Nullable(String),
+        `created_at` DateTime64(3) DEFAULT now(),
+        `updated_at` DateTime64(3) DEFAULT now(),
+        `event_ts` DateTime64(3),
+        `is_deleted` UInt8,
+        INDEX idx_id id TYPE bloom_filter(0.001) GRANULARITY 1,
+        INDEX idx_res_metadata_key mapKeys(metadata) TYPE bloom_filter(0.01) GRANULARITY 1,
+        INDEX idx_res_metadata_value mapValues(metadata) TYPE bloom_filter(0.01) GRANULARITY 1,
+        INDEX idx_session_id session_id TYPE bloom_filter() GRANULARITY 1,
+        INDEX idx_user_id user_id TYPE bloom_filter() GRANULARITY 1
+    )
+    ENGINE = ReplacingMergeTree(event_ts, is_deleted)
+    PARTITION BY toYYYYMMDD(timestamp)
+    PRIMARY KEY (project_id, toDate(timestamp))
+    ORDER BY (project_id, toDate(timestamp), id)
+    TTL toDateTime(timestamp) + toIntervalHour(6)
+    SETTINGS index_granularity = 8192
+  partition_by_day.sh: |
+    #!/bin/bash
+    # Swap observations/traces de PARTITION BY toYYYYMM a toYYYYMMDD.
+    # Idempotente y DRY_RUN=true por defecto (mismo convenio que retention.js).
+    # Orden del dictamen del arquitecto: preflight -> create -> backfill por dias
+    # -> espera de mutaciones -> corte (RENAME) -> catch-up -> postflight.
+    # Las tablas *_pre_daily se conservan (rollback = rename inverso) hasta las
+    # dos noches verdes del cron; se borran en P5 de SC-7680, no aqui.
+    set -euo pipefail
+    DRY_RUN="${DRY_RUN:-true}"
+
+    ch() { clickhouse-client --host langfuse-clickhouse --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD" "$@"; }
+
+    # Espera acotada de conectividad (patron SC-6318, mismo del cron de retencion).
+    for i in $(seq 1 60); do
+      if ch --query 'SELECT 1' >/dev/null 2>&1; then break; fi
+      echo "esperando langfuse-clickhouse: intento $i/60"; sleep 10;
+    done
+    ch --query 'SELECT 1' >/dev/null
+
+    # ---------- PREFLIGHT (aborta con salida 1 si algo falla) ----------
+    # Base de motor Atomic: RENAME/EXCHANGE sin ruta ZooKeeper (aqui no hay
+    # replicas ni Keeper; esa variante es para tablas Replicated).
+    db_engine=$(ch --query "SELECT engine FROM system.databases WHERE name='default'")
+    if [ "$db_engine" != "Atomic" ]; then
+      echo "PREFLIGHT: database default engine=$db_engine; se requiere Atomic"; exit 1
+    fi
+
+    # Idempotencia: si las dos ya son diarias, no-op.
+    daily=0
+    for t in observations traces; do
+      pk=$(ch --query "SELECT partition_key FROM system.tables WHERE database='default' AND name='$t'")
+      case "$pk" in *toYYYYMMDD*) daily=$((daily+1));; esac
+    done
+    if [ "$daily" = "2" ]; then
+      echo "no-op: observations y traces ya estan particionadas por dia"; exit 0
+    fi
+
+    # El DDL vivo debe coincidir con el canonico del repo salvo la clausula
+    # PARTITION BY: si una subida anadio columnas, hay que actualizar el repo
+    # antes (asi el DDL nunca se aplica a mano contra lo vivo).
+    for t in observations traces; do
+      live=$(ch --query "SHOW CREATE TABLE default.$t FORMAT TSVRaw" | grep -v '^PARTITION BY')
+      repo=$(grep -v '^PARTITION BY' "/scripts/${t}_daily.sql" | sed "s/default\.${t}_daily/default.${t}/")
+      if [ "$live" != "$repo" ]; then
+        echo "PREFLIGHT: el DDL vivo de $t difiere del canonico del repo (salvo PARTITION BY). Actualiza k8s/platform/partition-by-day-cronjob.yaml antes de lanzar el swap."; exit 1
+      fi
+    done
+
+    pend=$(ch --query "SELECT count() FROM system.mutations WHERE database='default' AND table IN ('observations','traces') AND NOT is_done")
+    if [ "$pend" != "0" ]; then
+      echo "PREFLIGHT: $pend mutaciones en curso sobre las tablas origen; reintentar mas tarde"; exit 1
+    fi
+
+    echo "preflight ok (Atomic, DDL==repo, sin mutaciones pendientes)"
+    ch --query "SELECT concat('schema_migrations: version=', toString(version), ' dirty=', toString(dirty)) FROM default.schema_migrations" || echo "schema_migrations: no leida (informativa)"
+
+    if [ "$DRY_RUN" = "true" ]; then
+      echo "DRY_RUN=true: preflight y plan, no se aplica DDL. Plan: CREATE observations_daily/traces_daily (canonico, PARTITION BY toYYYYMMDD) -> backfill por dias -> espera de mutaciones -> RENAME a dos por tabla -> catch-up desde *_pre_daily -> postflight (partition_key diario, uniqExact(id) nueva >= vieja, OPTIMIZE de un dia por debajo de 1/3 del techo)."
+      exit 0
+    fi
+
+    # ---------- CREATE ----------
+    for t in observations traces; do
+      if [ "$(ch --query "SELECT count() FROM system.tables WHERE database='default' AND name='${t}_daily'")" = "0" ]; then
+        ch --multiquery < "/scripts/${t}_daily.sql"
+        echo "creada default.${t}_daily"
+      else
+        echo "default.${t}_daily ya existe (reintento): se conserva"
+      fi
+    done
+
+    # ---------- BACKFILL por dias (cada chunk acotado: un dia ~0,9 GiB) ----------
+    backfill() {
+      for d in $(ch --query "SELECT DISTINCT toYYYYMMDD($2) FROM default.$1 ORDER BY 1"); do
+        echo "backfill $1 dia $d"
+        ch --query "INSERT INTO default.${1}_daily SELECT * FROM default.$1 WHERE toYYYYMMDD($2) = $d"
+      done
+    }
+    backfill observations start_time
+    backfill traces timestamp
+
+    # ---------- Espera acotada de mutaciones pendientes (patron SC-6318) ----------
+    # Evita resucitar filas borradas por trace_delete con el catch-up.
+    for i in $(seq 1 60); do
+      pend=$(ch --query "SELECT count() FROM system.mutations WHERE database='default' AND table IN ('observations','traces') AND NOT is_done")
+      if [ "$pend" = "0" ]; then break; fi
+      echo "esperando mutaciones pendientes ($pend): intento $i/60"; sleep 10;
+    done
+    if [ "$pend" != "0" ]; then
+      echo "mutaciones pendientes tras 10 min: aborta antes del corte (nada intercambiado, reintentar)"; exit 1
+    fi
+
+    # ---------- CORTE: RENAME atomico por par, en una sentencia ----------
+    rename_pair() {
+      if [ "$(ch --query "SELECT count() FROM system.tables WHERE database='default' AND name='${1}_pre_daily'")" = "1" ]; then
+        echo "$1 ya intercambiada (existe ${1}_pre_daily): rollback disponible, se conserva"
+        return
+      fi
+      ch --query "RENAME TABLE default.$1 TO default.${1}_pre_daily, default.${1}_daily TO default.$1"
+      echo "corte: $1 <-> ${1}_pre_daily"
+    }
+    rename_pair observations
+    rename_pair traces
+
+    # ---------- CATCH-UP sin perdida ----------
+    # Los INSERT ya aceptados antes del rename quedaron en la _pre_daily; los
+    # posteriores entraron en la nueva. Re-insersion completa: ReplacingMergeTree
+    # deduplica por clave de orden + event_ts, asi que el solape es inofensivo
+    # (cubre tambien filas con start_time retrasado que entraron en la ventana).
+    # Por eso no hace falta doble escritura (imposible: el writer esta dentro de
+    # la imagen de Langfuse).
+    for t in observations traces; do
+      if [ "$(ch --query "SELECT count() FROM system.tables WHERE database='default' AND name='${t}_pre_daily'")" = "1" ]; then
+        echo "catch-up $t desde ${t}_pre_daily"
+        ch --query "INSERT INTO default.$t SELECT * FROM default.${t}_pre_daily"
+      fi
+    done
+
+    # ---------- POSTFLIGHT ----------
+    for t in observations traces; do
+      pk=$(ch --query "SELECT partition_key FROM system.tables WHERE database='default' AND name='$t'")
+      case "$pk" in *toYYYYMMDD*) ;; *) echo "POSTFLIGHT: $t partition_key=$pk (no diario)"; exit 1;; esac
+    done
+    for t in observations traces; do
+      new=$(ch --query "SELECT uniqExact(id) FROM default.$t")
+      old=$(ch --query "SELECT uniqExact(id) FROM default.${t}_pre_daily")
+      if [ "$new" -lt "$old" ]; then
+        echo "POSTFLIGHT: $t nueva con menos ids unicos ($new) que la vieja ($old)"; exit 1
+      fi
+      echo "postflight ids $t: nueva=$new vieja=$old"
+    done
+
+    # Criterio 4: un OPTIMIZE de un dia termina y su memory_usage queda por
+    # debajo de un tercio del techo efectivo (leido en system.query_log).
+    day=$(date -u +%Y%m%d)
+    ch --query "OPTIMIZE TABLE default.observations PARTITION '$day' FINAL SETTINGS max_threads = 1"
+    techo=$(ch --query "SELECT value FROM system.server_settings WHERE name='max_server_memory_usage'")
+    mem=""
+    for i in $(seq 1 30); do
+      mem=$(ch --query "SELECT memory_usage FROM system.query_log WHERE positionCaseInsensitive(query, 'OPTIMIZE TABLE default.observations PARTITION') > 0 AND type = 'QueryFinish' ORDER BY event_time DESC LIMIT 1")
+      if [ -n "$mem" ]; then break; fi
+      sleep 2
+    done
+    if [ -z "$mem" ]; then
+      echo "POSTFLIGHT: el OPTIMIZE del dia $day no aparecio en system.query_log (o fallo); comprobar antes de dar por bueno el swap"; exit 1
+    fi
+    if [ "$((mem * 3))" -ge "$techo" ]; then
+      echo "POSTFLIGHT: memory_usage del dia ($mem B) no queda por debajo de 1/3 del techo ($techo B): volver al arquitecto con la cifra, no subir memoria"; exit 1
+    fi
+    echo "postflight ok: OPTIMIZE dia $day memory_usage=$mem B < 1/3 del techo $techo B"
+    echo "SWAP COMPLETO. Rollback = rename inverso sobre *_pre_daily (se conservan hasta las dos noches verdes del cron, SC-7680 P5)."
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: langfuse-partition-by-day
+  namespace: langfuse
+spec:
+  # Suspendido por diseno: el swap es un evento con ventana elegida por el
+  # operador, no una tarea periodica. Nunca corre solo con el sync (recurso
+  # normal, no hook: la leccion de events-lifecycle-job.yaml). Lanzamiento:
+  #   kubectl -n langfuse create job sc7680-part-day-dry --from=cronjob/langfuse-partition-by-day
+  # (patrón probado con sc7678-repro). El run real, con el override DRY_RUN=false
+  # del PR de SC-7680.
+  suspend: true
+  schedule: "30 4 * * *"
+  timeZone: "Etc/UTC"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 1
+  jobTemplate:
+    spec:
+      # Sin reintentos automaticos: si el script aborta, lo mira el operador con
+      # el diff delante (la re-aplicacion es manual por diseno).
+      backoffLimit: 0
+      # 60 min: backfill de ~13 GiB en chunks de un dia + catch-up + OPTIMIZE de
+      # postflight. El trabajo mediano (una noche del cron OPTIMIZE por particion)
+      # deja margen.
+      activeDeadlineSeconds: 3600
+      template:
+        metadata:
+          labels:
+            app: retention        # coincide con la redaccion de la NetworkPolicy del ns
+        spec:
+          restartPolicy: Never
+          nodeSelector:
+            kubernetes.io/arch: amd64
+          containers:
+            - name: partition-by-day
+              # Misma imagen, mismo Secret y mismo patron que el cron de retencion.
+              image: docker.io/bitnamilegacy/clickhouse:25.2.1-debian-12-r0
+              command: ["/bin/bash", "/scripts/partition_by_day.sh"]
+              env:
+                - name: CLICKHOUSE_USER
+                  value: "default"
+                - name: CLICKHOUSE_PASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: langfuse-secrets
+                      key: clickhouse-password
+                - name: DRY_RUN
+                  value: "true"   # el run real se lanza con el override del PR
+              resources:
+                requests: { cpu: 100m, memory: 256Mi }
+                limits: { memory: 1Gi }
+              volumeMounts:
+                - name: scripts
+                  mountPath: /scripts
+                  readOnly: true
+          volumes:
+            - name: scripts
+              configMap:
+                name: langfuse-partition-day-sql

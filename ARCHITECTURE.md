@@ -8,7 +8,7 @@
 | cliente | repositorio / ruta | versión desplegada | cómo se despliega |
 |---|---|---|---|
 | UI/API Langfuse (`langfuse-web`, workers) | `k8s/values.yaml` sobre el chart upstream | chart `langfuse` **1.5.38** (appVersion 3.205.1), `langfuse.github.io/langfuse-k8s` | ArgoCD app `langfuse` (multi-source) |
-| Manifiestos de plataforma | `k8s/platform/` (ExternalSecret, NetworkPolicy, IngressRoute LAN, CronJob de retención) | `origin/main` = 4cb9a8a | misma app, 2.º source path `k8s/platform` |
+| Manifiestos de plataforma | `k8s/platform/` (ExternalSecret, NetworkPolicy, IngressRoute LAN, CronJob de retención, CronJob suspendido de particionado) | `origin/main` = 4cb9a8a | misma app, 2.º source path `k8s/platform` |
 
 UI pública `langfuse.e-dani.com` vía IngressRoute central en `k8s-infra-pocharlies/networking/traefik-edge/langfuse-public.yaml`;
 LAN por `ingressroute-lan.yaml` (sin SSO).
@@ -40,6 +40,7 @@ LAN por `ingressroute-lan.yaml` (sin SSO).
 | Postgres | `postgres-shared` | `k8s-infra-pocharlies` | langfuse |
 | Object Storage (blob) | buckets `langfuse*` en OVH, usuario S3 `k8s-objectstore` | manager de OVH; credencial en 1Password `ovh-object-storage-s3` | langfuse |
 | Retención de trazas | `langfuse-retention` | `k8s/platform/retention-cronjob.yaml` | este repo |
+| Particionado ClickHouse (`observations`/`traces` por día) | `langfuse-partition-by-day` (CronJob suspendido + DDL canónico) | `k8s/platform/partition-by-day-cronjob.yaml` | este repo (lo lanza el operador) |
 | Secretos | ExternalSecret `langfuse-secrets` | `k8s/platform/externalsecret.yaml` | chart |
 
 ## 5. Cómo se construye aquí
@@ -53,7 +54,7 @@ sembrados **antes** de sincronizar. NetworkPolicy deny-by-default + allow cluste
 ```sh
 node --test tests/retention-diagnostics.test.mjs
 ```
-1 fichero de test (el script de retención); sin tests de los manifiestos (los valida el CI si lo hubiera, ver §7).
+2 ficheros de test (el script de retención y el manifiesto de particionado SC-7680); sin tests del resto de manifiestos (los valida el CI si lo hubiera, ver §7).
 
 ## 7. CI/CD y despliegue
 
@@ -71,5 +72,13 @@ node --test tests/retention-diagnostics.test.mjs
 - La credencial de blob es el usuario S3 **compartido** `k8s-objectstore` de OVH (misma que velero/cnpg/loki/harbor/dumps/aurora):
   un pod de Langfuse comprometido alcanza todos los buckets de la casa. Es el caveat aceptado del epic; la cobertura es la
   rotación semanal con Dani, no un aislamiento por bucket.
+- SC-7680 (10-12): `observations`/`traces` vienen de las migraciones de Langfuse particionadas **por mes**; con retención de
+  6 h el `OPTIMIZE` del TTL se traía el mes entero y fundía el techo del servidor (Code 241, 7,21 GiB vs 7,20 GiB). El
+  particionado **por día** es un componente nuestro (fila de §4) con una deuda declarada: una migración futura de Langfuse
+  que hiciera DROP+CREATE lo revertiría — la guardia del cron `langfuse-clickhouse-retention` falla (su `succeeded=1` es la
+  alarma) y se re-aplica relanzando el Job, nunca editando SQL a mano.
+- ClickHouse recrea `system.query_log` al arrancar y renombra la anterior a `system.query_log_N`: las entradas de merges y
+  `OPTIMIZE` de antes del último arranque se leen ahí (medido 10-12: las del cron y del repro de SC-7678 estaban en
+  `query_log_24`). Medir «el último OPTIMIZE» exige mirar también las tablas renombradas.
 
 Última verificación contra el código: 2026-11-07 · INFRA-1175 (corte de blob a OVH)
