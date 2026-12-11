@@ -257,7 +257,11 @@ spec:
               # limite de 7,20 GiB del servidor (Code 241, 7,21 GiB con
               # max_threads=1). Se recorre cada particion activa de system.parts
               # y se OPTIMIZEa individualmente: cada particion diaria acota la
-              # memoria del merge por debajo del limite del servidor.
+              # memoria del merge por debajo del limite del servidor. Excepcion:
+              # las tablas sin particionar (blob_storage_file_log) devuelven
+              # partition='tuple()' y OPTIMIZE PARTITION 'tuple()' falla (Code 248,
+              # medido 11-12); para esas se OPTIMIZEa la tabla completa, como
+              # antes de SC-7105.
               # SC-7680 (10-12): guardia de particionado antes del SQL: si
               # observations/traces dejan de estar particionadas por dia (una
               # migracion de Langfuse con DROP+CREATE lo revertiria), el job falla
@@ -274,7 +278,7 @@ spec:
                   ch --multiquery < /scripts/retention.sql;
                   for tbl in observations traces scores blob_storage_file_log; do
                   for p in $(ch --query "SELECT DISTINCT partition FROM system.parts WHERE database='default' AND table='$tbl' AND active"); do
-                  ch --query "OPTIMIZE TABLE default.$tbl PARTITION '$p' FINAL SETTINGS max_threads = 1";
+                  if [ "$p" = "tuple()" ]; then ch --query "OPTIMIZE TABLE default.$tbl FINAL SETTINGS max_threads = 1"; else ch --query "OPTIMIZE TABLE default.$tbl PARTITION '$p' FINAL SETTINGS max_threads = 1"; fi;
                   done; done
               env:
                 - name: CLICKHOUSE_USER
