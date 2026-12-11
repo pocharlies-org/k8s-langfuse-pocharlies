@@ -65,4 +65,7 @@ test('clickhouse retention CronJob OPTIMIZEs per-partition (SC-7105)', async () 
   const manifest = await readFile(manifestUrl, 'utf8');
   assert.match(manifest, /OPTIMIZE TABLE default\.\$tbl PARTITION '\$p' FINAL/);
   assert.match(manifest, /system\.parts/);
+  // unpartitioned tables (blob_storage_file_log) report partition 'tuple()', which
+  // OPTIMIZE PARTITION rejects (Code 248, measured 11-12): they get a whole-table OPTIMIZE
+  assert.match(manifest, /\[ "\$p" = "tuple\(\)" \]; then ch --query "OPTIMIZE TABLE default\.\$tbl FINAL/);
 });
