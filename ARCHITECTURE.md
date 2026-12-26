@@ -66,6 +66,9 @@ node --test tests/retention-diagnostics.test.mjs
 
 ## 8. Decisiones y trampas
 
+- `2026-12-26` · INFRA-2156: **reparto entre nodos (orden de Dani): atlantic para lo que pide disco rápido y poca CPU;
+  sauvage para lo que pide mucha CPU y tolera disco lento.** Langfuse web y worker prefieren sauvage (tolerancia
+  `role=edge`, sin atadura); ClickHouse sigue en atlantic (Longhorn) y Valkey donde estaba.
 - Valkey dedicado en vez de `shared-valkey`: el ACL de ese está fuera de Git (`shared-valkey-acl`); cambiarlo exige añadir usuario
   allí (ver «Rollback» del README).
 - Hasta SC-490 los secretos vivían en Vault KV-v2; ahora en 1Password (mismo convenio `item/field` que `litellm`).
