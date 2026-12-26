@@ -98,6 +98,18 @@ langfuse:
       requests: { cpu: 100m, memory: 1Gi }
       limits:   { memory: 2Gi }
     pod:
+      # INFRA-2156: atlantic es disco rapido y poca CPU; sauvage, mucha CPU y disco lento.
+      # Sin disco local: preferencia por sauvage, no atadura. Latencia desde sauvage (26-12):
+      # ClickHouse 0,1 -> 10,9 ms; Postgres y Redis 2,4 -> 10 ms; S3 10 -> 4 ms.
+      tolerations: &sauvage-tolerations
+        - { key: role, operator: Equal, value: edge, effect: NoSchedule }
+      affinity: &sauvage-affinity
+        nodeAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              preference:
+                matchExpressions:
+                  - { key: kubernetes.io/hostname, operator: In, values: [sauvage] }
       # Headless bootstrap: idempotent by ID — creates org/project/user on first
       # boot if absent. The project pk-lf-/sk-lf- pair is the SAME one LiteLLM
       # uses (mirrored into Vault secret/litellm). See README §Secretos.
@@ -144,6 +156,9 @@ langfuse:
       # LANGFUSE_OTEL_INGESTION_QUEUE_PROCESSING_CONCURRENCY y
       # LANGFUSE_INGESTION_CLICKHOUSE_WRITE_BATCH_SIZE (1000, confirmado en la imagen),
       # no seguir subiendo memoria.
+      # INFRA-2156: misma colocacion que web.
+      tolerations: *sauvage-tolerations
+      affinity: *sauvage-affinity
       additionalEnv:
         - name: NODE_OPTIONS
           value: "--max-old-space-size=4608"
