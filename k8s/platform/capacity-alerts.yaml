@@ -28,7 +28,7 @@ spec:
           annotations:
             summary: "El PVC de ClickHouse de Langfuse pasa del 75% mantenido 6 h"
             description: >-
-              data-langfuse-clickhouse-shard0-0 por encima del 75% de 80 Gi durante 6 h.
-              Con la retención de 6 h el steady-state medido es ~16%; revisar el job
+              data-langfuse-clickhouse-shard0-0 por encima del 75% de 160 Gi durante 6 h.
+              Con la retención de 6 h el steady-state esperado es ~44%; revisar el job
               langfuse-clickhouse-retention (OPTIMIZE FINAL) y el crecimiento de la
               ingesta de LiteLLM antes de que salte KubePersistentVolumeFillingUp.

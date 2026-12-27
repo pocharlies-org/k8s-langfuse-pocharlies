@@ -268,14 +268,17 @@ clickhouse:
     # _row_exists=0 pendientes en default.observations (borrados trace_delete
     # del proyecto litellm) que no compactan a tiempo; el espacio se recupera
     # al completarse las mutaciones pero el disco se agota antes. Kubernetes no
-    # encoge PVCs: 80Gi es la talla ligada.
+    # encoge PVCs.
+    # 80Gi -> 160Gi el 25-12-2026 (INFRA-2076): con 6 h de retencion hay ~70Gi
+    # vivos y una fusion de observations necesita ~32Gi libres. El PVC se amplio
+    # en vivo; esta talla solo alinea la plantilla del STS.
     # OJO: volumeClaimTemplates es INMUTABLE en un StatefulSet vivo. Tras
     # cambiar esta talla hay que recrear el STS sin tocar el pod ni el PVC:
     #   kubectl -n langfuse delete sts langfuse-clickhouse-shard0 --cascade=orphan
     # (ArgoCD recrea el STS desde este render y adopta el pod existente).
     # Este commit es, ademas, el trigger del reintento: ArgoCD no repite
     # una revision que ya fallo (Skipping auto-sync: failed previous sync).
-    size: 80Gi
+    size: 160Gi
   nodeSelector:
     kubernetes.io/arch: amd64
 
