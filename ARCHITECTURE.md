@@ -90,5 +90,12 @@ node --test tests/retention-diagnostics.test.mjs
 - ClickHouse recrea `system.query_log` al arrancar y renombra la anterior a `system.query_log_N`: las entradas de merges y
   `OPTIMIZE` de antes del último arranque se leen ahí (medido 10-12: las del cron y del repro de SC-7678 estaban en
   `query_log_24`). Medir «el último OPTIMIZE» exige mirar también las tablas renombradas.
+- INFRA-2116: **`langfuse-clickhouse-retention` (03:30Z) tiene 3 h de plazo (`activeDeadlineSeconds: 10800`)**. Casi todo
+  el tiempo es el `OPTIMIZE ... FINAL` por partición y depende de lo ocupado que esté el disco: 13,6 min el 27-12, más de
+  68 min el 26-12. **Qué mira SRE:** la alerta `K8sCronJobFailed` (VMRule `monitoring/pocharlies-k8s-cronjobs`), y a mano
+  `time() - kube_cronjob_status_last_successful_time{namespace="langfuse",cronjob="langfuse-clickhouse-retention"} > 86400 + 10800`.
+  Se conservan 3 Jobs (72 en el horario `langfuse-retention`, tres noches); los logs viejos están en Loki. El mensaje
+  `Timeout exceeded while receiving data from server` del log no es un fallo: es el aviso del cliente a los 300 s y el
+  `OPTIMIZE` termina en el servidor.
 
 Última verificación contra el código: 2026-11-07 · INFRA-1175 (corte de blob a OVH)

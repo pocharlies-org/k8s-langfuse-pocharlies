@@ -108,8 +108,8 @@ metadata:
 spec:
   schedule: "0 * * * *"        # cada hora: con 6 h de retención el hueco máximo es 7 h
   concurrencyPolicy: Forbid
-  successfulJobsHistoryLimit: 1
-  failedJobsHistoryLimit: 1
+  successfulJobsHistoryLimit: 72   # horario: 72 = tres noches (INFRA-2116)
+  failedJobsHistoryLimit: 72
   jobTemplate:
     spec:
       backoffLimit: 1
@@ -225,19 +225,16 @@ spec:
   schedule: "30 3 * * *"
   timeZone: "Etc/UTC"
   concurrencyPolicy: Forbid
-  successfulJobsHistoryLimit: 1
-  failedJobsHistoryLimit: 1
+  successfulJobsHistoryLimit: 3    # tres noches (INFRA-2116)
+  failedJobsHistoryLimit: 3
   jobTemplate:
     spec:
       backoffLimit: 2
-      # 60 min: desde el 29-09 el job tambien hace OPTIMIZE FINAL para
-      # materializar el TTL (medido: traces 7,5 min; observations ~15-20 min
-      # con 21 GiB). Con 600s el deadline mataba el merge a mitad, y con 1800s
-      # el run del 17-10-2026 supero los 30 min (SC-2585: DeadlineExceeded;
-      # el run anterior ya tardo 20 min, la ingesta de LiteLLM crece). El
-      # trabajo real (TTL metadata) acaba en ~8 s; OPTIMIZE es reclamation de
-      # disco y el merge sigue en background aunque muera el cliente.
-      activeDeadlineSeconds: 3600
+      # 3 h (INFRA-2116). El tiempo se va en el OPTIMIZE FINAL, no en los ALTER
+      # (~8 s), y depende de lo ocupado que este el disco: 13,6 min el 27-12 y
+      # mas de 68 min el 26-12 (solo observations del 25-12, 45 min), que con
+      # 3600s acababa en DeadlineExceeded.
+      activeDeadlineSeconds: 10800
       template:
         metadata:
           labels:
