@@ -1,5 +1,7 @@
 # k8s-langfuse-pocharlies
 
+> **Apagado desde el 27-12-2026 (INFRA-2235).** Cómo encenderlo y apagarlo: `ARCHITECTURE.md` §9.
+
 Self-hosted **Langfuse v3** (LLM observability: traces, sessions, prompt debugging,
 evaluation) for the cluster, integrated with LiteLLM. It is an **additive** layer —
 Prometheus / Grafana / VictoriaMetrics remain the operational/SLO metrics stack;
