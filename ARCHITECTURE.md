@@ -69,6 +69,13 @@ node --test tests/retention-diagnostics.test.mjs
 - `2026-12-26` · INFRA-2156: **reparto entre nodos (orden de Dani): atlantic para lo que pide disco rápido y poca CPU;
   sauvage para lo que pide mucha CPU y tolera disco lento.** Langfuse web y worker prefieren sauvage (tolerancia
   `role=edge`, sin atadura); ClickHouse sigue en atlantic (Longhorn) y Valkey donde estaba.
+- `2026-12-27` · INFRA-2200: **la única copia del volumen de ClickHouse sigue en ks5-cp-2** (pod en atlantic,
+  `numberOfReplicas: 1`, `dataLocality: disabled`, sin respaldo de Longhorn). Dani aprobó traerla a atlantic con
+  `best-effort` si cabía sin bajar del 20 % libre: no cabe. Medido 19:06Z: atlantic 202 GiB libres de 877,5 (23 %),
+  copia de 29 GiB recién recortada (19:07Z; 27 GiB usados dentro) → 19,6 %; con el dump semanal de `postgres-shared`
+  (~39 GiB) y la foto de Orca (~9,5 GiB), 14 %. Para moverla hay que liberar antes ~52 GiB en atlantic, más si la copia
+  crece entre trims (llegó a 87 GiB el mismo día). Si se mueve, perder el disco
+  de atlantic pierde el histórico de trazas.
 - Valkey dedicado en vez de `shared-valkey`: el ACL de ese está fuera de Git (`shared-valkey-acl`); cambiarlo exige añadir usuario
   allí (ver «Rollback» del README).
 - Hasta SC-490 los secretos vivían en Vault KV-v2; ahora en 1Password (mismo convenio `item/field` que `litellm`).
