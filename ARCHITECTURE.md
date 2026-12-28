@@ -94,7 +94,8 @@ node --test tests/retention-diagnostics.test.mjs
   el tiempo es el `OPTIMIZE ... FINAL` por partición y depende de lo ocupado que esté el disco: 13,6 min el 27-12, más de
   68 min el 26-12. **Qué mira SRE:** la alerta `K8sCronJobFailed` (VMRule `monitoring/pocharlies-k8s-cronjobs`), y a mano
   `time() - kube_cronjob_status_last_successful_time{namespace="langfuse",cronjob="langfuse-clickhouse-retention"} > 86400 + 10800`.
-  Se conservan 3 Jobs (72 en el horario `langfuse-retention`, tres noches); los logs viejos están en Loki. El mensaje
+  Se conservan 3 Jobs (72 en el horario `langfuse-retention`, tres noches; los dos declaran
+  `ttlSecondsAfterFinished: 345600`, porque sin él Kyverno `job-ttl-default` los borra a las 24 h); los logs viejos están en Loki. El mensaje
   `Timeout exceeded while receiving data from server` del log no es un fallo: es el aviso del cliente a los 300 s y el
   `OPTIMIZE` termina en el servidor.
 
