@@ -114,6 +114,8 @@ spec:
     spec:
       backoffLimit: 1
       activeDeadlineSeconds: 1800
+      # 4 dias (INFRA-2116): sin esto Kyverno job-ttl-default pone 24 h y anula el historial.
+      ttlSecondsAfterFinished: 345600
       template:
         metadata:
           labels:
@@ -230,6 +232,8 @@ spec:
   jobTemplate:
     spec:
       backoffLimit: 2
+      # 4 dias (INFRA-2116): sin esto Kyverno job-ttl-default pone 24 h y anula el historial.
+      ttlSecondsAfterFinished: 345600
       # 3 h (INFRA-2116). El tiempo se va en el OPTIMIZE FINAL, no en los ALTER
       # (~8 s), y depende de lo ocupado que este el disco: 13,6 min el 27-12 y
       # mas de 68 min el 26-12 (solo observations del 25-12, 45 min), que con
