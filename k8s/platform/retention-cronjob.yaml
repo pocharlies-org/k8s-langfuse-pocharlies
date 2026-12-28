@@ -106,6 +106,7 @@ metadata:
   name: langfuse-retention
   namespace: langfuse
 spec:
+  suspend: true   # Langfuse apagado (INFRA-2235, ARCHITECTURE.md §9)
   schedule: "0 * * * *"        # cada hora: con 6 h de retención el hueco máximo es 7 h
   concurrencyPolicy: Forbid
   successfulJobsHistoryLimit: 72   # horario: 72 = tres noches (INFRA-2116)
@@ -224,6 +225,7 @@ metadata:
   name: langfuse-clickhouse-retention
   namespace: langfuse
 spec:
+  suspend: true   # Langfuse apagado (INFRA-2235, ARCHITECTURE.md §9)
   schedule: "30 3 * * *"
   timeZone: "Etc/UTC"
   concurrencyPolicy: Forbid

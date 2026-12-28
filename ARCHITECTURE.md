@@ -3,6 +3,9 @@
 > Langfuse v3 autoalojado (trazas, sesiones y evaluación de LLM) integrado con LiteLLM. Capa **aditiva**: las métricas
 > operativas siguen en VictoriaMetrics. Escrito por `architect` (SC-1426).
 
+> **APAGADO desde el 27-12-2026 (INFRA-2235, orden de Dani).** Solo se enciende para depurar algo y después se vuelve a
+> apagar. Pasos exactos en §9. Las trazas se borraron y no se recuperan. §1–§8 describen el servicio encendido.
+
 ## 1. Clientes y versiones
 
 | cliente | repositorio / ruta | versión desplegada | cómo se despliega |
@@ -100,3 +103,38 @@ node --test tests/retention-diagnostics.test.mjs
   `OPTIMIZE` termina en el servidor.
 
 Última verificación contra el código: 2026-11-07 · INFRA-1175 (corte de blob a OVH)
+
+## 9. Apagado: encender y volver a apagar (INFRA-2235)
+
+Orden de Dani (27-12-2026): «Apágalo», con la base limpia y documentado; «si se necesita debugear algo se activa».
+
+**Estado apagado:** web, worker y ClickHouse a 0 réplicas; Valkey sin StatefulSet (el chart no lo renderiza con 0);
+`langfuse-retention` y `langfuse-clickhouse-retention` suspendidos; LiteLLM sin callback `langfuse_otel` ni variables
+`LANGFUSE_*`. Se conservan Postgres (usuarios, proyecto, claves), los PVC de ClickHouse y Valkey, los items de 1Password
+y los buckets. El volumen de ClickHouse se vacía pero no se borra: guarda el esquema, `schema_migrations` y el
+particionado por día, que es nuestro. Ningún otro servicio depende de Langfuse; los enlaces a Langfuse del panel DGX y
+de la app quedan sin destino.
+
+**Encender** (PR en cada repo; ArgoCD aplica al fusionar):
+
+1. Este repo, `k8s/values.yaml`: `langfuse.replicas: 1`, `clickhouse.replicaCount: 1`, `redis.primary.replicaCount: 1`.
+   No poner `replicas` en `web` ni `worker`.
+2. Este repo, `k8s/platform/retention-cronjob.yaml`: quitar las dos líneas `suspend: true`. Sin retención las trazas se
+   acumulan y llenan el volumen. `partition-by-day-cronjob.yaml` sigue suspendido siempre.
+3. Esperar a que `kubectl -n langfuse get pods` esté todo `Running` y a que
+   `https://langfuse.e-dani.com/api/public/ready` dé 200.
+4. `k8s-litellm-pocharlies`, deshacer el cambio de los manifiestos y abrir PR:
+   `git show $(git log origin/main --grep='^INFRA-2235' --format=%H | tail -1) -- k8s/manifest.yaml k8s-canary/canary.yaml | git apply -R --3way`
+5. Pedir una completion y ver la traza en la UI (proyecto `litellm-gateway`).
+
+**Apagar** (en este orden):
+
+1. `k8s-litellm-pocharlies`: volver a quitar el callback y las variables; esperar el rollout y unos 5 min a que el
+   worker vacíe la cola.
+2. Vaciar trazas (no se recuperan):
+   `kubectl -n langfuse exec langfuse-clickhouse-shard0-0 -- sh -c 'for t in observations traces scores blob_storage_file_log event_log dataset_run_items dataset_run_items_rmt; do clickhouse-client --password "$CLICKHOUSE_ADMIN_PASSWORD" -q "TRUNCATE TABLE default.$t SYNC"; done'`
+3. Trim del volumen antes de apagar ClickHouse (desmontado no se puede):
+   `kubectl -n longhorn-system create job --from=cronjob/filesystem-trim trim-langfuse`
+4. Este repo: deshacer los pasos 1 y 2 de «Encender» (PR).
+5. ArgoCD, app `langfuse`: Sync con **Prune** marcando solo los recursos `langfuse-redis*` (la app no poda sola). El PVC
+   de Valkey se conserva.

@@ -25,6 +25,9 @@ global:
     allowInsecureImages: true
 
 langfuse:
+  # APAGADO (INFRA-2235, orden de Dani 27-12-2026). Encender y apagar: ARCHITECTURE.md §9.
+  # El 0 va aqui y no en web/worker: el chart hace `web.replicas | default replicas` y un 0 ahi vale 1.
+  replicas: 0
   logging:
     level: info
     # JSON logs so Loki/Promtail can parse them like the rest of the platform.
@@ -92,7 +95,6 @@ langfuse:
       value: "connection_limit=5&pool_timeout=15&connect_timeout=10&application_name=langfuse"
 
   web:
-    replicas: 1
     resources:
       # 13-09-2026 (INFRA-42): p95 medido 57m. Request 200m→100m; límites sin cambios.
       requests: { cpu: 100m, memory: 1Gi }
@@ -138,7 +140,6 @@ langfuse:
           valueFrom: { secretKeyRef: { name: langfuse-secrets, key: init-user-password } }
 
   worker:
-    replicas: 1
     resources:
       requests: { cpu: 200m, memory: 2Gi }
       limits:   { memory: 6Gi }
@@ -189,6 +190,8 @@ redis:
     existingSecretPasswordKey: redis-password
   architecture: standalone
   primary:
+    # APAGADO (INFRA-2235). Con 0 el chart no renderiza Valkey; encendido es 1.
+    replicaCount: 0
     # BullMQ REQUIRES noeviction or it silently drops queued jobs (chart default,
     # re-stated here so it survives value merges).
     extraFlags:
@@ -204,7 +207,7 @@ clickhouse:
   deploy: true
   # Single-node: no ON CLUSTER DDL, no Zookeeper/Keeper.
   clusterEnabled: false
-  replicaCount: 1
+  replicaCount: 0   # APAGADO (INFRA-2235); encendido es 1
   shards: 1
   zookeeper:
     enabled: false
